@@ -92,9 +92,9 @@ dettato song.mp3 other.wav folder/ -o out/
 - Uses the GPU when there is one: CUDA, else Apple silicon's MPS (`--device cpu` to force the CPU).
 - `--instruments piano,electric_bass,drums` says what is in the recording. Tracks are then only named with these instruments, and
   drums are left out unless listed. A track heard as something else is kept, under the closest name on the list.
+  The names are in `dettato.grouper.INSTRUMENTS`. In Python, pass `instruments=["piano", ...]` to `transcribe`.
 - `--separate vocals` takes the singing out with [Demucs](https://github.com/adefossez/demucs) before the transcription, and
   `--separate stems` also transcribes the drums, the bass and the rest one by one. See below.
-  The names are in `dettato.grouper.INSTRUMENTS`. In Python, pass `instruments=["piano", ...]` to `transcribe`.
 
 ### Python
 
