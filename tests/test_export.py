@@ -82,11 +82,11 @@ def notes(part):
 
 # ----------------------------------------------------------------------------- lyrics and .kar
 def test_lrc_lines_words_offset_and_repeats():
-    ly = parse_lrc("[ti:Aquarela]\n[ar:Alguém]\n[offset:500]\n[00:10.00][00:30.00]Olá mundo\n[00:20.00]<00:20.00>um <00:21.50>dois\n")
-    assert (ly.title, ly.artist) == ("Aquarela", "Alguém")
+    ly = parse_lrc("[ti:Café Song]\n[ar:Zoë]\n[offset:500]\n[00:10.00][00:30.00]Hello world\n[00:20.00]<00:20.00>one <00:21.50>two\n")
+    assert (ly.title, ly.artist) == ("Café Song", "Zoë")
     assert [round(line[0][0], 2) for line in ly.lines] == [9.5, 19.5, 29.5]
-    assert ["".join(w for _, w in line) for line in ly.lines] == ["Olá mundo", "um dois", "Olá mundo"]
-    assert ly.lines[1][1] == (21.0, "dois")
+    assert ["".join(w for _, w in line) for line in ly.lines] == ["Hello world", "one two", "Hello world"]
+    assert ly.lines[1][1] == (21.0, "two")
     assert 9.5 < ly.lines[0][1][0] < 11
 
 
@@ -98,7 +98,7 @@ def test_lyrics_without_times_are_refused(tmp_path):
 
 def test_kar_keeps_the_notes_and_times_the_words(tmp_path):
     res, _ = song()
-    (tmp_path / "a.lrc").write_bytes("[ti:Canção]\n[00:01.00]Não há\n[00:03.00]lugar\n[00:20.00]fim".encode("cp1252"))
+    (tmp_path / "a.lrc").write_bytes("[ti:Déjà Vu]\n[00:01.00]Naïve me\n[00:03.00]café\n[00:20.00]end".encode("cp1252"))
     res.save_kar(tmp_path / "a.kar", lyrics=load_lyrics(tmp_path / "a.lrc"))
     res.save_midi(str(tmp_path / "a.mid"))
     kar, mid = mido.MidiFile(tmp_path / "a.kar", charset="cp1252"), mido.MidiFile(tmp_path / "a.mid")
@@ -109,8 +109,8 @@ def test_kar_keeps_the_notes_and_times_the_words(tmp_path):
         now += mido.tick2second(m.time, kar.ticks_per_beat, 500000)
         if m.type == "text":
             words.append((round(now, 1), m.text))
-    assert words[0] == (0.0, "@TCanção")
-    assert [w for _, w in words[1:]] == ["\\Não ", "há", "/lugar", "\\fim"]
+    assert words[0] == (0.0, "@TDéjà Vu")
+    assert [w for _, w in words[1:]] == ["\\Naïve ", "me", "/café", "\\end"]
     assert (words[1][0], words[3][0], words[4][0]) == (1.0, 3.0, 20.0)
     strip = [[m for m in t if m.type.startswith("note")] for t in mid.tracks]
     assert [[m for m in t if m.type.startswith("note")] for t in [kar.tracks[0], *kar.tracks[3:]]] == strip
@@ -154,6 +154,15 @@ def test_triplets_and_three_four():
     assert len(flute.findall("measure")) == 4
     assert len(flute.findall(".//time-modification")) == 36 and len(flute.findall(".//tuplet")) == 24
     assert [n.text for n in cello.findall(".//note/type")] == ["half"] * 4 and len(cello.findall(".//dot")) == 4
+
+
+def test_bar_lines_start_with_the_music_unless_the_weight_says_otherwise():
+    beats = np.arange(1, 33)
+    even = np.where(beats % 2 == 1, 1.0, 0.3)                           # the same weight on beats 1 and 3
+    even[2] += 0.05
+    assert rhythm.downbeat(beats + 0.01, even, 4) == 1
+    pickup = np.where(beats % 4 == 2, 1.0, 0.3)                         # one light beat before the first strong one
+    assert rhythm.downbeat(beats + 0.01, pickup, 4) == 2
 
 
 def test_random_music_always_fills_its_bars():
