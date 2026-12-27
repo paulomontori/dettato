@@ -72,10 +72,16 @@ def to_beats(t, beats):
 
 
 def downbeat(pos, w, per_bar):
-    """Which beat (mod per_bar) starts the bars: the one that carries the most weight (bass notes and kicks weigh more)."""
+    """Which beat (mod per_bar) starts the bars: the one that carries the most weight (bass notes and kicks weigh more). When the
+    first beat played carries nearly as much (a bass on 1 and 3), the music is taken to start on the bar line."""
     k = np.round(pos)
     near = np.abs(pos - k) < 0.15
-    return int(np.argmax(np.bincount(k[near].astype(int) % per_bar, w[near], per_bar)))
+    if not near.any():
+        return 0
+    k = k[near].astype(int)
+    got = np.bincount(k % per_bar, w[near], per_bar)
+    first = int(k.min()) % per_bar
+    return first if got[first] >= 0.85 * got.max() else int(np.argmax(got))
 
 
 def quantize(on, off):
