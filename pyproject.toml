@@ -53,6 +53,7 @@ classifiers = [
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
+separate = ["demucs>=4.1"]
 
 [project.urls]
 Homepage = "https://github.com/kobimusic/dettato"

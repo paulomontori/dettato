@@ -17,7 +17,7 @@ def test_a_file_that_cannot_be_read_is_reported_with_the_reason(tmp_path, monkey
     class Model:                                        # stands in for the four models: only reads the file
         device = "cpu"
 
-        def transcribe(self, path, instruments=None):
+        def transcribe(self, path, instruments=None, separate=None):
             return audio.load(path)
 
     monkeypatch.setattr(pipeline.Dettato, "from_pretrained", classmethod(lambda cls, device=None: Model()))

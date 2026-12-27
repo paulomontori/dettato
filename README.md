@@ -92,6 +92,8 @@ dettato song.mp3 other.wav folder/ -o out/
 - Uses the GPU when there is one: CUDA, else Apple silicon's MPS (`--device cpu` to force the CPU).
 - `--instruments piano,electric_bass,drums` says what is in the recording. Tracks are then only named with these instruments, and
   drums are left out unless listed. A track heard as something else is kept, under the closest name on the list.
+- `--separate vocals` takes the singing out with [Demucs](https://github.com/adefossez/demucs) before the transcription, and
+  `--separate stems` also transcribes the drums, the bass and the rest one by one. See below.
   The names are in `dettato.grouper.INSTRUMENTS`. In Python, pass `instruments=["piano", ...]` to `transcribe`.
 
 ### Python
@@ -114,6 +116,23 @@ model = Dettato.from_pretrained("cuda")
 for path in paths:
     model.transcribe(path).save_midi(path + ".mid")
 ```
+
+### Separating the recording first
+
+```bash
+pip install "dettato[separate]"
+dettato song.mp3 --separate vocals
+dettato song.mp3 --separate stems --instruments piano,electric_bass,drums
+```
+
+- **`vocals`**: the singing is removed and the rest is transcribed as one recording.
+- **`stems`**: the drum model only hears the drums, and the bass is always its own track. It runs the pitched models twice.
+- The singing itself is not in the output. What is left of it and gets named as a voice is dropped (the count is in the `.json`).
+- With `stems`, say which instruments there are when you know: without a bass on the list, the bass stem goes back to the rest. Demucs
+  puts the left hand of a solo piano in the bass stem, and it would come out as a bass.
+- Separation leaves artefacts, and none of the models was scored on separated audio. Compare with a plain run.
+
+In Python: `transcribe("song.mp3", separate="vocals")`.
 
 ### Karaoke and sheet music
 
