@@ -66,6 +66,18 @@ class Transcription:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         self.to_midi().write(path)
 
+    def save_kar(self, path: str, lyrics=None, title: str | None = None, artist: str | None = None):
+        """Karaoke MIDI. lyrics: ``dettato.export.load_lyrics("song.lrc")`` (the words are not transcribed from the audio)."""
+        from .export import save_kar
+
+        save_kar(self, path, lyrics, title, artist)
+
+    def save_musicxml(self, path: str, bpm: float | None = None, time_signature: str = "4/4", title: str | None = None):
+        """A draft score: beats, bars, key and note values are estimated from the notes (dettato.export.musicxml)."""
+        from .export import save_musicxml
+
+        save_musicxml(self, path, bpm, time_signature, title)
+
     def summary(self) -> dict:
         return {"source": self.source, "seconds": round(self.seconds, 2), **self.info,
                 "tracks": [{"name": t.name, "program": None if t.is_drum else int(t.program), "is_drum": t.is_drum,

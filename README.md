@@ -88,6 +88,7 @@ dettato song.mp3 other.wav folder/ -o out/
 
 - Takes any number of files and folders. Folders are searched recursively, and the folder structure is kept under `out/`.
 - Writes `out/<name>.mid` and `out/<name>.json` (the tracks, note counts, the tuning estimate, which drum model ran).
+- `-f mid,kar,musicxml` picks the formats (default: `mid`). `.kar` is karaoke MIDI and `.musicxml` a draft score, see below.
 - Uses the GPU when there is one: CUDA, else Apple silicon's MPS (`--device cpu` to force the CPU).
 
 ### Python
@@ -110,6 +111,25 @@ model = Dettato.from_pretrained("cuda")
 for path in paths:
     model.transcribe(path).save_midi(path + ".mid")
 ```
+
+### Karaoke and sheet music
+
+```bash
+dettato song.mp3 -f kar --lyrics song.lrc
+dettato waltz.mp3 -f musicxml --time-signature 3/4 --bpm 90
+```
+
+```python
+from dettato.export import load_lyrics
+
+result.save_kar("song.kar", lyrics=load_lyrics("song.lrc"))
+result.save_musicxml("song.musicxml", time_signature="4/4")
+```
+
+- **`.kar`**: dettato does not transcribe words. They come from a timed `.lrc` file: `--lyrics`, or `<name>.lrc` next to the audio.
+  Without one the file has the music and no words.
+- **`.musicxml`**: beats, bars, key and note values are estimated from the notes, so it is a draft to correct in a score editor. The
+  time signature is not detected (4/4 unless you say so; N/4 and N/2 only). Pass `--bpm` when the tempo comes out at half or double.
 
 Each stage can also be used on its own (`dettato.transcriber`, `dettato.evidence`, `dettato.grouper`, `dettato.drums`). The model
 cards show how.
