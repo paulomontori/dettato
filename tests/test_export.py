@@ -184,7 +184,7 @@ def run_cli(monkeypatch, args):
     class Model:
         device = "cpu"
 
-        def transcribe(self, path, instruments=None):
+        def transcribe(self, path, instruments=None, separate=None):
             return song()[0]
 
     monkeypatch.setattr(pipeline.Dettato, "from_pretrained", classmethod(lambda cls, device=None: Model()))

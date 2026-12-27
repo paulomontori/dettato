@@ -1,5 +1,6 @@
 """The whole system: audio file -> instrument-named MIDI tracks + a drum track.
 
+    separation (optional: Demucs takes the vocals out, or splits the stems; see separate.py)
     tuning (estimated first; the audio is resampled onto A440 when it sits clearly off it)
       -> transcriber (notes, two voices per key). ONE network pass over the audio feeds both stages below: every window's output
          is averaged for the repairer, and every other window's for the grouper's features
@@ -16,9 +17,13 @@ import numpy as np
 import torch
 
 from . import audio as A
+from . import separate as S
 from .evidence.features import MAX_S_1PASS
 from .grouper import retune
 from .grouper.instruments import DRUMS, INSTRUMENTS, parse_instruments
+
+BASSES = [INSTRUMENTS.index(n) for n in ("double_bass", "electric_bass", "synth_bass")]        # what the bass stem may hold
+VOICES = ("voice", "synth voice")
 
 MIN_END_S = 0.03            # every pitched note lasts at least 30 ms before grouping
 HOST_BUF_AFTER_S = MAX_S_1PASS   # above this length the transcriber's tap buffers (3 float16 arrays of T x 88 x 368, ~10 MB per
@@ -26,6 +31,12 @@ HOST_BUF_AFTER_S = MAX_S_1PASS   # above this length the transcriber's tap buffe
                                  # Windows are added on the device in a ~50 MB sliding region and every frame is copied out once
                                  # it is final, so GPU memory stays bounded (a 6-minute song fits the 8 GB card), the cost is
                                  # a few GB of host RAM and one device-to-host copy, and there is still only one network pass.
+
+
+def check_no_voice(allowed):
+    """The instruments of a separated recording cannot include the voice: it is what the separation takes out."""
+    if allowed is not None and any(INSTRUMENTS[k].replace("_", " ") in VOICES for k in allowed):
+        raise ValueError("a voice cannot be among the instruments when the vocals are separated")
 
 
 def default_device() -> str:
@@ -96,6 +107,7 @@ class Dettato:
     def __init__(self, transcriber, repairer, grouper, drums, device):
         self.transcriber, self.repairer, self.grouper, self.drums = transcriber, repairer, grouper, drums
         self.device = device
+        self._separator = None                          # Demucs, loaded when a separation is first asked for
 
     @classmethod
     def from_pretrained(cls, device: str | None = None):
@@ -130,51 +142,101 @@ class Dettato:
             rep, res = ({**d, "onset": d["onset"] * r, "offset": d["offset"] * r} for d in (rep, res))
         return rep, res, rinfo, groups, ginfo
 
+    def _named(self, x, allowed=None):
+        """The pitched part on 16 kHz mono audio -> (tracks, note counts, tuning in cents)."""
+        _, _, rinfo, groups, ginfo = self.pitched(x, allowed=allowed)
+        tracks = [Track(g["instrument"].replace("_", " "), int(g["program"]), np.asarray(g["notes"], np.float64)) for g in groups]
+        return tracks, {k: rinfo[k] for k in ("transcribed", "dropped", "inserted")}, ginfo.get("tuning_cents")
+
+    def _separated(self, a, mode, allowed, want_drums):
+        """The parts of a stereo recording (separate.parts), each transcribed on its own -> (tracks, note counts, tuning, audio for
+        the drum model or None, what was separated)."""
+        if self._separator is None:
+            self._separator = S.Separator(self.device)
+        y = a.at(S.RATE)
+        # the bass is split off when it can be told from the rest: no list, or a list with a bass and something else
+        basses = BASSES if allowed is None else [k for k in allowed if k in BASSES]
+        others = None if allowed is None else [k for k in allowed if k not in BASSES]
+        split = allowed is None or bool(basses and others)
+        found = S.parts(y, self._separator(y), mode, bass=split, drums=want_drums)
+        tracks, tuning, voice = {}, None, 0
+        counts = {"transcribed": 0, "dropped": 0, "inserted": 0}
+        for part, names in (("backing", allowed), ("other", others if split else allowed), ("bass", basses)):
+            if part not in found:
+                continue
+            got, n, cents = self._named(A.Audio(found[part], S.RATE).at(16000), names)
+            counts = {k: counts[k] + n[k] for k in counts}
+            tuning = cents if tuning is None else tuning
+            for t in got:
+                if t.name in VOICES:                    # what the separation left of the singing
+                    voice += len(t.notes)
+                elif t.name in tracks:                  # one instrument heard in two parts is one track
+                    both = np.concatenate([tracks[t.name].notes, t.notes])
+                    tracks[t.name].notes = both[np.lexsort((both[:, 2], both[:, 0]))]
+                else:
+                    tracks[t.name] = t
+        info = {"mode": mode, "parts": list(found), "voice_notes_left_out": voice}
+        return (sorted(tracks.values(), key=lambda t: -len(t.notes)), counts, tuning,
+                found.get("backing" if mode == "vocals" else "drums"), info)
+
     @torch.no_grad()
-    def transcribe(self, source, rate: int | None = None, instruments=None) -> Transcription:
-        """source: a path to an audio file, or a mono float32 array with its sample ``rate``.
+    def transcribe(self, source, rate: int | None = None, instruments=None, separate: str | None = None) -> Transcription:
+        """source: a path to an audio file, or a mono float32 array with its sample ``rate`` (with ``separate`` also (N, 2)).
 
         instruments: the instruments known to be in the recording, e.g. ["piano", "electric_bass", "drums"] (names in
         ``dettato.grouper.INSTRUMENTS``, plus "drums"). Tracks are only named with these, and the drum model is skipped when
-        "drums" is not among them. None (the default): any instrument."""
+        "drums" is not among them. None (the default): any instrument.
+
+        separate: "vocals" takes the singing out with Demucs first; "stems" also transcribes the drums, the bass and the rest
+        one by one (``dettato.separate``). The singing is not transcribed then. None (the default): the recording as it is."""
         from .drums import MIN_SOURCE_RATE
 
         allowed, want_drums = (None, True) if instruments is None else parse_instruments(instruments)
+        if separate is not None:
+            S.check(separate)
+            check_no_voice(allowed)
         if isinstance(source, (str, os.PathLike)):
-            name, a = str(source), A.load(str(source))
+            name, a = str(source), A.load(str(source), stereo=separate is not None)
         else:
             if rate is None:
                 raise ValueError("pass the sample rate with an array")
-            name, a = "<array>", A.Audio(np.asarray(source, np.float32), int(rate))
-        x = a.at(16000)
-        _, _, rinfo, groups, ginfo = self.pitched(x, allowed=allowed)
-        tracks = [Track(g["instrument"].replace("_", " "), int(g["program"]), np.asarray(g["notes"], np.float64)) for g in groups]
-        info = {"notes": {"transcribed": rinfo["transcribed"], "dropped": rinfo["dropped"], "inserted": rinfo["inserted"],
-                          "grouped": int(sum(len(t.notes) for t in tracks))},
-                "tuning_cents": ginfo.get("tuning_cents")}
+            x = np.asarray(source, np.float32)
+            if separate is not None and x.ndim == 1:
+                x = np.repeat(x[:, None], 2, 1)
+            name, a = "<array>", A.Audio(x, int(rate))
+        if separate is None:
+            tracks, counts, tuning = self._named(a.at(16000), allowed)
+        else:
+            tracks, counts, tuning, for_drums, sinfo = self._separated(a, separate, allowed, want_drums)
+        info = {"notes": {**counts, "grouped": int(sum(len(t.notes) for t in tracks))}, "tuning_cents": tuning}
         if allowed is not None:
             info["instruments"] = [INSTRUMENTS[k] for k in allowed] + ([DRUMS] if want_drums else [])
+        if separate is not None:
+            info["separate"] = sinfo
         if not want_drums:
             info["drums"] = "skipped: not among the given instruments"
-        elif a.rate >= MIN_SOURCE_RATE:
-            hits = self.drums.transcribe(a.at(44100))
+        elif a.rate < MIN_SOURCE_RATE:
+            info["drums"] = f"skipped: source recorded at {a.rate} Hz (the drum model needs >= {MIN_SOURCE_RATE} Hz)"
+        elif separate is not None and for_drums is None:
+            info["drums"] = "skipped: nothing in the drum stem"
+        else:
+            hits = self.drums.transcribe(a.at(44100) if separate is None else for_drums)
             if hits:
                 d = np.array([[h["onset"], h["offset"], h["pitch"], max(1, min(127, int(round(h["velocity"] * 127))))] for h in hits],
                              np.float64)
                 tracks.append(Track("Drums", 0, d, is_drum=True))
             info["drums"] = {"hits": len(hits), **getattr(self.drums, "last_info", {})}
-        else:
-            info["drums"] = f"skipped: source recorded at {a.rate} Hz (the drum model needs >= {MIN_SOURCE_RATE} Hz)"
         return Transcription(name, a.seconds, tracks, info)
 
 
 _DEFAULT: dict = {}
 
 
-def transcribe(source, rate: int | None = None, device: str | None = None, instruments=None) -> Transcription:
+def transcribe(source, rate: int | None = None, device: str | None = None, instruments=None,
+               separate: str | None = None) -> Transcription:
     """One-call API: loads the models once per device and transcribes ``source`` (path or array + rate).
-    ``instruments``: see ``Dettato.transcribe``."""
+    ``instruments``, ``separate``: see ``Dettato.transcribe``."""
     device = device or default_device()
     if device not in _DEFAULT:
         _DEFAULT[device] = Dettato.from_pretrained(device)
-    return _DEFAULT[device].transcribe(source, rate, instruments=instruments)
+    return _DEFAULT[device].transcribe(source, rate, instruments=instruments, separate=separate)

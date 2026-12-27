@@ -72,6 +72,9 @@ def main(argv=None):
     ap.add_argument("--instruments", default=None, metavar="NAMES",
                     help='the instruments in the recordings, separated by commas, e.g. "piano,electric_bass,drums": tracks are only '
                          "named with these, and drums are left out unless listed (default: any)")
+    ap.add_argument("--separate", choices=("vocals", "stems"), default=None,
+                    help='split the recording with Demucs first (needs "dettato[separate]"): vocals = take the singing out; '
+                         "stems = also transcribe drums, bass and the rest one by one (default: no separation)")
     a = ap.parse_args(argv)
     missing = [p for p in a.inputs if not os.path.exists(p)]
     if missing:                                         # before the models load, so a mistyped path costs nothing
@@ -80,21 +83,29 @@ def main(argv=None):
     if not songs:
         sys.exit("no audio files found")
     formats, lyrics = export_options(a, songs)
+    from . import separate
     from .grouper import parse_instruments
-    from .pipeline import Dettato
+    from .pipeline import Dettato, check_no_voice
 
     if a.instruments is not None:
         try:
-            parse_instruments(a.instruments)
+            allowed, _ = parse_instruments(a.instruments)
+            if a.separate:
+                check_no_voice(allowed)
         except ValueError as e:
             sys.exit(f"dettato: --instruments: {e}")
+    if a.separate:
+        try:
+            separate.check(a.separate)
+        except separate.SeparationError as e:
+            sys.exit(f"dettato: {e}")
     model = Dettato.from_pretrained(a.device)
     print(f"dettato: {len(songs)} file(s) on {model.device}", flush=True)
     failed = 0
     for name, path in songs:
         t0 = time.time()
         try:
-            res = model.transcribe(path, instruments=a.instruments)
+            res = model.transcribe(path, instruments=a.instruments, separate=a.separate)
         except AudioError as e:                         # its message starts with the path and says why
             failed += 1
             print(f"FAILED {e}", flush=True)

@@ -21,7 +21,7 @@ class AudioError(RuntimeError):
 
 @dataclass
 class Audio:
-    samples: np.ndarray  # float32 mono at `rate`
+    samples: np.ndarray  # float32 at `rate`: mono (N,), or (N, 2) when loaded with stereo=True
     rate: int
 
     @property
@@ -29,7 +29,7 @@ class Audio:
         return len(self.samples) / self.rate
 
     def at(self, rate: int) -> np.ndarray:
-        """The audio resampled to ``rate`` (float32 mono)."""
+        """The audio resampled to ``rate`` (float32, as many channels)."""
         if rate == self.rate:
             return self.samples
         import soxr
@@ -37,18 +37,19 @@ class Audio:
         return soxr.resample(self.samples, self.rate, rate, quality="HQ").astype(np.float32)
 
 
-def _ffmpeg(path: str, why: Exception) -> Audio:
+def _ffmpeg(path: str, why: Exception, channels: int = 1) -> Audio:
     """Decode with ffmpeg. ``why`` is the error soundfile gave for this file; it goes into the message when ffmpeg fails too."""
     if shutil.which("ffmpeg") is None:
         raise AudioError(f"{path}: soundfile cannot read this file, and ffmpeg is not installed (or not on the PATH). "
                          f"ffmpeg reads the formats soundfile cannot, such as m4a and aac.\n  soundfile: {why}")
     rate = _probe_rate(path) or 44100
-    run = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-f", "f32le", "-ac", "1", "-ar", str(rate), "-"],
+    run = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-f", "f32le", "-ac", str(channels), "-ar", str(rate), "-"],
                          capture_output=True)
     if run.returncode:
         said = run.stderr.decode(errors="replace").strip() or f"exit status {run.returncode}"
         raise AudioError(f"{path}: not readable as audio\n  soundfile: {why}\n  ffmpeg: " + said.replace("\n", "\n          "))
-    return Audio(np.frombuffer(run.stdout, np.float32).copy(), rate)
+    x = np.frombuffer(run.stdout, np.float32).copy()
+    return Audio(x if channels == 1 else x.reshape(-1, channels), rate)
 
 
 def _probe_rate(path: str) -> int | None:
@@ -60,8 +61,9 @@ def _probe_rate(path: str) -> int | None:
         return None
 
 
-def load(path: str) -> Audio:
+def load(path: str, stereo: bool = False) -> Audio:
     """Any audio file -> mono float32 at its own sample rate (soundfile first, ffmpeg for anything it cannot read).
+    stereo: (N, 2) instead; a mono file gives two equal channels, and only the first two of more channels are kept.
 
     Raises FileNotFoundError when there is no such file, and AudioError when neither reader can decode it."""
     path = os.fspath(path)
@@ -73,7 +75,9 @@ def load(path: str) -> Audio:
         import soundfile as sf
 
         x, rate = sf.read(path, dtype="float32", always_2d=True)
+        if stereo:
+            return Audio(np.repeat(x, 2, 1) if x.shape[1] == 1 else x[:, :2].copy(), int(rate))
         return Audio(x.mean(1).astype(np.float32), int(rate))
     except Exception as e:  # noqa: BLE001
         why = e
-    return _ffmpeg(path, why)
+    return _ffmpeg(path, why, 2 if stereo else 1)
